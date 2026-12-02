@@ -25,6 +25,7 @@ from app.config import settings
 from app.garmin.client import GarminClient, GarminNotConfigured, parse_start_gmt
 from app.garmin.fitparse import FitParseError, parse_fit_streams
 from app.google_health.client import GoogleHealthClient, GoogleNotConfigured
+from app.garmin.identity import merge_identity
 from app.merge import MergeError, merge_streams_to_fit
 
 log = structlog.get_logger()
@@ -184,12 +185,22 @@ async def run_garmin_merge_job(job_id: int) -> None:
 
         try:
             await _say(job_id, "merge.start", name=activity_name)
-            result = merge_streams_to_fit(
+            identity = merge_identity(parsed, summary, activity_name)
+            merge_args = dict(
                 strava_streams=parsed.streams,
                 strava_start_time=start_dt,
                 source_tcx=tcx,
                 activity_name=activity_name,
             )
+            result = merge_streams_to_fit(**merge_args, **identity.for_garmin())
+            # Same merge, plus the original device: Dreeve reads it to show
+            # the head unit and to recognise Zwift. Kept out of the Garmin
+            # upload, where a DEVELOPMENT file id is what lets the merged
+            # copy sit next to the original until the original is deleted.
+            dreeve_fit = merge_streams_to_fit(**merge_args, **identity.for_dreeve()).fit_bytes
+            await _say(job_id, "merge.identity", sport=identity.sport,
+                       sub_sport=identity.sub_sport, virtual=identity.is_virtual,
+                       utc_offset_s=identity.local_utc_offset_s)
         except MergeError as exc:
             await _say(job_id, "merge.error", err=str(exc))
             await jobs.mark_error(job_id, f"merge_error: {exc}")
@@ -305,7 +316,7 @@ async def run_garmin_merge_job(job_id: int) -> None:
         except OSError as ce:
             await _say(job_id, "recovery.cleanup_failed", err=str(ce))
 
-        await _export_to_dreeve(job_id, garmin_id, result.fit_bytes, "merged")
+        await _export_to_dreeve(job_id, garmin_id, dreeve_fit, "merged")
         await jobs.append_log(job_id, STRAVA_CLEANUP_HINT)
         await _record(garmin_id, external_id=chosen_external_id, result="success",
                       notes=f"new_id={new_id} strava_cleanup=manual")

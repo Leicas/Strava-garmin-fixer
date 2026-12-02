@@ -25,6 +25,7 @@ from fit_tool.profile.messages.file_id_message import FileIdMessage
 from fit_tool.profile.messages.lap_message import LapMessage
 from fit_tool.profile.messages.record_message import RecordMessage
 from fit_tool.profile.messages.session_message import SessionMessage
+from fit_tool.profile.messages.workout_message import WorkoutMessage
 from fit_tool.profile.profile_type import (
     Activity,
     Event,
@@ -277,6 +278,12 @@ def merge_streams_to_fit(
     source_tcx: bytes | None = None,
     activity_name: str = "Merged ride",
     distance_tolerance: float = 0.10,
+    sport: int | None = None,
+    sub_sport: int | None = None,
+    manufacturer: int | None = None,
+    product: int | None = None,
+    local_utc_offset_s: int | None = None,
+    workout_name: str | None = None,
 ) -> MergeResult:
     """Combine a source TCX (GPS + HR) with Strava streams into a FIT file.
 
@@ -294,6 +301,15 @@ def merge_streams_to_fit(
         independent GPS to compare against and a stream-distance mismatch is
         downgraded to a warning. This matters for indoor / non-GPS Edge head
         units where Strava records distance from a wheel sensor.
+
+    Identity overrides (all optional; omitted = the historical output,
+    byte for byte): ``sport`` / ``sub_sport`` are raw FIT profile ids copied
+    from the original file, so a Zwift ride stays cycling/virtual_activity
+    instead of becoming a generic outdoor ride. ``manufacturer`` /
+    ``product`` replace the DEVELOPMENT file id. ``local_utc_offset_s`` is
+    the rider's UTC offset, written to the activity's local timestamp.
+    ``workout_name`` adds a workout message carrying the activity title —
+    the only place a FIT can hold one.
 
     Pure / deterministic: same inputs produce byte-identical output.
     """
@@ -502,12 +518,24 @@ def merge_streams_to_fit(
     # FileId
     file_id = FileIdMessage()
     file_id.type = FileType.ACTIVITY
-    file_id.manufacturer = Manufacturer.DEVELOPMENT.value
-    file_id.product = 0
+    file_id.manufacturer = (
+        manufacturer if manufacturer is not None else Manufacturer.DEVELOPMENT.value
+    )
+    file_id.product = product if (manufacturer is not None and product is not None) else 0
     file_id.serial_number = 0  # constant for determinism
     # time_created locked to strava_start_time (no clock reads).
     file_id.time_created = int(round(start_epoch_s * 1000.0))
     builder.add(file_id)
+
+    fit_sport = sport if sport is not None else Sport.CYCLING
+    fit_sub_sport = sub_sport if sub_sport is not None else SubSport.GENERIC
+
+    if workout_name:
+        workout = WorkoutMessage()
+        workout.workout_name = workout_name
+        workout.sport = fit_sport
+        workout.sub_sport = fit_sub_sport
+        builder.add(workout)
 
     start_ms = int(round(start_epoch_s * 1000.0))
     last_ms = records[-1].timestamp
@@ -537,8 +565,8 @@ def merge_streams_to_fit(
     lap.total_elapsed_time = elapsed_s
     lap.total_timer_time = elapsed_s
     lap.total_distance = merged_distance_m
-    lap.sport = Sport.CYCLING
-    lap.sub_sport = SubSport.GENERIC
+    lap.sport = fit_sport
+    lap.sub_sport = fit_sub_sport
     lap.event = Event.LAP
     lap.event_type = EventType.STOP
     builder.add(lap)
@@ -551,8 +579,8 @@ def merge_streams_to_fit(
     session.total_elapsed_time = elapsed_s
     session.total_timer_time = elapsed_s
     session.total_distance = merged_distance_m
-    session.sport = Sport.CYCLING
-    session.sub_sport = SubSport.GENERIC
+    session.sport = fit_sport
+    session.sub_sport = fit_sub_sport
     session.num_laps = 1
     session.event = Event.SESSION
     session.event_type = EventType.STOP
@@ -568,7 +596,9 @@ def merge_streams_to_fit(
     # fit-tool quirk: unlike `timestamp` (unix ms, converted internally),
     # `local_timestamp` is written raw — seconds since the FIT epoch
     # (1989-12-31T00:00:00Z = unix 631065600).
-    activity.local_timestamp = int(last_ms // 1000) - 631_065_600
+    activity.local_timestamp = (
+        int(last_ms // 1000) - 631_065_600 + int(local_utc_offset_s or 0)
+    )
     activity.total_timer_time = elapsed_s
     activity.num_sessions = 1
     activity.type = Activity.MANUAL

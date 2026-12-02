@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fit_tool.fit_file import FitFile
+from fit_tool.profile.messages.file_id_message import FileIdMessage
 from fit_tool.profile.messages.record_message import RecordMessage
 from fit_tool.profile.messages.session_message import SessionMessage
 
@@ -29,6 +30,22 @@ class ParsedFit:
     start_time: datetime  # tz-aware UTC
     record_count: int
     sport: str | None = None
+    # Raw FIT profile ids from the original file, so a rebuilt FIT can keep
+    # the activity's identity (a Zwift ride must stay a virtual ride).
+    sport_id: int | None = None
+    sub_sport_id: int | None = None
+    manufacturer_id: int | None = None
+    product_id: int | None = None
+
+
+def _as_int(value: Any) -> int | None:
+    """fit-tool hands back enums for ids it knows and bare ints otherwise."""
+    if value is None:
+        return None
+    try:
+        return int(getattr(value, "value", value))
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_fit_streams(fit_bytes: bytes) -> ParsedFit:
@@ -42,6 +59,10 @@ def parse_fit_streams(fit_bytes: bytes) -> ParsedFit:
     records: list[RecordMessage] = []
     session_start_ms: int | None = None
     sport: str | None = None
+    sport_id: int | None = None
+    sub_sport_id: int | None = None
+    manufacturer_id: int | None = None
+    product_id: int | None = None
     for rec in ff.records:
         msg = rec.message
         if isinstance(msg, RecordMessage):
@@ -52,6 +73,11 @@ def parse_fit_streams(fit_bytes: bytes) -> ParsedFit:
                 session_start_ms = int(msg.start_time)
             if sport is None and msg.sport is not None:
                 sport = str(getattr(msg.sport, "name", msg.sport)).lower()
+                sport_id = _as_int(msg.sport)
+                sub_sport_id = _as_int(msg.sub_sport)
+        elif isinstance(msg, FileIdMessage) and manufacturer_id is None:
+            manufacturer_id = _as_int(msg.manufacturer)
+            product_id = _as_int(msg.product)
 
     if not records:
         raise FitParseError("FIT file contains no record messages")
@@ -103,4 +129,8 @@ def parse_fit_streams(fit_bytes: bytes) -> ParsedFit:
         start_time=start_time,
         record_count=len(records),
         sport=sport,
+        sport_id=sport_id,
+        sub_sport_id=sub_sport_id,
+        manufacturer_id=manufacturer_id,
+        product_id=product_id,
     )
