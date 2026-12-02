@@ -18,6 +18,7 @@ from app import jobs
 from app.config import settings
 from app.db import connect
 from app.garmin.client import GarminClient, GarminNotConfigured, parse_start_gmt
+from app.google_health.client import GoogleHealthClient
 
 log = structlog.get_logger()
 
@@ -33,6 +34,26 @@ async def _auto_merge_enabled() -> bool:
             "SELECT value FROM settings WHERE key = 'auto_merge_enabled'"
         )).fetchone()
     return (row["value"] if row else "true").strip().lower() in ("1", "true", "yes", "on")
+
+
+def still_waiting_for_hr(started: datetime, now: datetime, has_match: bool) -> bool:
+    """True while an activity with no Google Health match is young enough
+    that the watch may still sync its heart rate."""
+    if has_match:
+        return False
+    return now - started < timedelta(hours=settings.garmin_poll_wait_for_hr_hours)
+
+
+async def _has_google_match(started: datetime) -> bool:
+    """Any failure counts as a match: the worker then runs and reports the
+    real problem (not connected, API down) instead of the poller silently
+    sitting on the activity."""
+    try:
+        async with GoogleHealthClient.open() as gh:
+            return bool(await gh.find_near(started, window_minutes=120))
+    except Exception as exc:  # noqa: BLE001 - see docstring
+        log.info("garmin_poll.google_check_failed", err=str(exc)[:200])
+        return True
 
 
 async def poll_once() -> int:
@@ -66,6 +87,11 @@ async def poll_once() -> int:
         if await jobs.failed_job_count(gid, source=jobs.SOURCE_GARMIN) >= MAX_AUTO_ATTEMPTS:
             log.debug("garmin_poll.retry_cap_reached", garmin_id=gid)
             continue
+        if now - started < timedelta(hours=settings.garmin_poll_wait_for_hr_hours):
+            if still_waiting_for_hr(started, now, await _has_google_match(started)):
+                log.info("garmin_poll.waiting_for_hr", garmin_id=gid,
+                         age_min=int((now - started).total_seconds() // 60))
+                continue
         job_id = await jobs.enqueue(
             gid,
             trigger="poller",

@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     # sees the HR source. Activities with no match after this age are
     # delivered to Dreeve as-is (passthrough).
     garmin_poll_min_age_minutes: int = 120
+    # ...and while Google Health still has no matching exercise, keep
+    # waiting up to this many hours before giving up and delivering the
+    # activity without heart rate. The watch often syncs the next morning,
+    # and a passthrough is final (Dreeve dedups on sport + start time).
+    # Must stay below garmin_poll_lookback_hours. 0 = don't wait.
+    garmin_poll_wait_for_hr_hours: int = 12
 
     # Dreeve hand-off: when enabled, the Garmin worker drops the definitive
     # FIT (merged when matched, original otherwise) into dreeve_export_dir.

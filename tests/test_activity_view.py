@@ -81,3 +81,20 @@ def test_duplicate_upload_classification():
     assert _is_duplicate_upload(dup)
     assert not _is_duplicate_upload(RuntimeError("Garmin upload returned HTTP 204"))
     assert not _is_duplicate_upload(TimeoutError("did not appear on Garmin within 180s"))
+
+
+def test_poller_waits_for_heart_rate_then_gives_up():
+    from datetime import timedelta
+
+    from app.config import settings
+    from app.garmin.poller import still_waiting_for_hr
+
+    now = datetime(2026, 12, 2, 8, 0, tzinfo=timezone.utc)
+    limit = settings.garmin_poll_wait_for_hr_hours
+    assert 0 < limit < settings.garmin_poll_lookback_hours
+    recent = now - timedelta(hours=3)
+    assert still_waiting_for_hr(recent, now, has_match=False)
+    # The watch has synced: merge now, however young the activity is.
+    assert not still_waiting_for_hr(recent, now, has_match=True)
+    # Never synced: deliver without HR rather than never.
+    assert not still_waiting_for_hr(now - timedelta(hours=limit, minutes=1), now, has_match=False)
