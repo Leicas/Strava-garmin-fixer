@@ -21,6 +21,11 @@ from app.garmin.client import GarminClient, GarminNotConfigured, parse_start_gmt
 
 log = structlog.get_logger()
 
+# A failing activity is retried on later ticks (transient Garmin / Google
+# errors are common), but only this many times. Past that it needs a human:
+# trigger it by hand from /garmin.
+MAX_AUTO_ATTEMPTS = 3
+
 
 async def _auto_merge_enabled() -> bool:
     async with connect() as db:
@@ -57,6 +62,9 @@ async def poll_once() -> int:
         if await jobs.is_already_processed(gid, source=jobs.SOURCE_GARMIN):
             continue
         if await jobs.has_active_job(gid, source=jobs.SOURCE_GARMIN):
+            continue
+        if await jobs.failed_job_count(gid, source=jobs.SOURCE_GARMIN) >= MAX_AUTO_ATTEMPTS:
+            log.debug("garmin_poll.retry_cap_reached", garmin_id=gid)
             continue
         job_id = await jobs.enqueue(
             gid,

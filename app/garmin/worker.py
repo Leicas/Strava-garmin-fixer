@@ -48,6 +48,24 @@ async def _record(garmin_id: int, **kwargs: Any) -> None:
     await jobs.record_processed(garmin_id, source=jobs.SOURCE_GARMIN, **kwargs)
 
 
+def _is_duplicate_upload(exc: BaseException) -> bool:
+    """Garmin answers 409 'Duplicate Activity' when the exact same content is
+    already on the account. Garmin does accept a same-start upload next to the
+    original, so a 409 means the activity we are processing IS a merged
+    output (or its twin is already there) — retrying can never succeed."""
+    text = str(exc)
+    return "409" in text and "duplicate" in text.lower()
+
+
+async def _record_merged_output(new_id: int, original_id: int,
+                                external_id: str | None) -> None:
+    """Mark the freshly uploaded merged activity as handled. It shows up in
+    Garmin's activity list under a NEW id; without this row the poller sees
+    an unknown activity, merges it again, and hits 409 on every tick."""
+    await _record(new_id, external_id=external_id, result="success",
+                  notes=f"merged_output_of={original_id}")
+
+
 async def _export_to_dreeve(job_id: int, garmin_id: int, fit_bytes: bytes, kind: str) -> None:
     """Drop the definitive FIT into <data>/export/ for the Dreeve puller.
 
@@ -233,6 +251,9 @@ async def run_garmin_merge_job(job_id: int) -> None:
                     start_dt, exclude_ids={garmin_id}, timeout_s=180
                 )
                 await _say(job_id, "garmin.upload_confirmed", new_activity_id=new_id)
+                # Record before the delete: even if a later step fails, the
+                # merged copy must never be picked up as a new activity.
+                await _record_merged_output(new_id, garmin_id, chosen_external_id)
 
                 if activity_name:
                     try:
@@ -244,6 +265,24 @@ async def run_garmin_merge_job(job_id: int) -> None:
                 await _say(job_id, "garmin.delete_original")
                 await gc.delete_activity(garmin_id)
         except Exception as exc:  # noqa: BLE001 - surface in job state
+            if _is_duplicate_upload(exc):
+                await _say(job_id, "garmin.upload_duplicate", err=str(exc)[:200])
+                await jobs.append_log(
+                    job_id,
+                    "Garmin already holds this exact activity (409 Duplicate) — it "
+                    "is already merged. Nothing uploaded, nothing deleted; marked "
+                    "as handled so it is not retried.",
+                )
+                try:
+                    recovery_path.unlink(missing_ok=True)
+                    await jobs.set_recovery_path(job_id, None)
+                except OSError as ce:
+                    await _say(job_id, "recovery.cleanup_failed", err=str(ce))
+                await _record(garmin_id, external_id=chosen_external_id,
+                              result="skipped:duplicate",
+                              notes="garmin 409 duplicate: already merged")
+                await jobs.mark_success(job_id)
+                return
             await _say(job_id, "garmin.replace_failed", err=str(exc),
                        recovery=str(recovery_path))
             bound.error("garmin_worker.replace_failed", err=str(exc),
@@ -324,6 +363,7 @@ async def resume_garmin_upload(job_id: int) -> None:
                 start_dt, exclude_ids={garmin_id}, timeout_s=180
             )
             await _say(job_id, "garmin.upload_confirmed", new_activity_id=new_id)
+            await _record_merged_output(new_id, garmin_id, chosen_external_id)
     except Exception as exc:  # noqa: BLE001 - surface in job state
         await _say(job_id, "garmin.resume_failed", err=str(exc))
         bound.error("garmin_worker.resume_failed", err=str(exc))

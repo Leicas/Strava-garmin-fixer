@@ -163,13 +163,16 @@ async def set_recovery_path(job_id: int, path: str | None) -> None:
 async def is_already_processed(strava_id: int, source: str = SOURCE_STRAVA) -> bool:
     """True if the activity has been handled and the webhook or poller should
     skip it: ``success`` (full auto-replace), ``merged_manually`` (user
-    uploaded the merged FIT themselves and clicked Mark as Merged), or
-    ``passthrough:*`` (delivered as-is to Dreeve, no HR source to merge)."""
+    uploaded the merged FIT themselves and clicked Mark as Merged),
+    ``passthrough:*`` (delivered as-is to Dreeve, no HR source to merge), or
+    ``skipped:duplicate*`` (Garmin already holds this exact content — it is a
+    merged output, re-uploading it can only ever 409)."""
     async with connect() as db:
         row = await (
             await db.execute(
                 "SELECT 1 FROM processed_activities WHERE strava_id = ? AND source = ? "
-                "AND (result IN ('success', 'merged_manually') OR result LIKE 'passthrough%')",
+                "AND (result IN ('success', 'merged_manually') OR result LIKE 'passthrough%' "
+                "OR result LIKE 'skipped:duplicate%')",
                 (strava_id, source),
             )
         ).fetchone()
@@ -189,3 +192,18 @@ async def has_active_job(strava_id: int, source: str = SOURCE_STRAVA) -> bool:
             )
         ).fetchone()
     return row is not None
+
+
+async def failed_job_count(strava_id: int, source: str = SOURCE_STRAVA) -> int:
+    """How many jobs for this activity ended in error. The Garmin poller uses
+    it as a retry cap so a permanently failing activity is not re-enqueued on
+    every tick forever."""
+    async with connect() as db:
+        row = await (
+            await db.execute(
+                "SELECT COUNT(*) AS n FROM jobs WHERE strava_id = ? AND source = ? "
+                "AND status = 'error'",
+                (strava_id, source),
+            )
+        ).fetchone()
+    return int(row["n"]) if row is not None else 0

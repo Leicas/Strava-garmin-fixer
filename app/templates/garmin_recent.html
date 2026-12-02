@@ -73,7 +73,8 @@
           <tr class="{% if not a.has_gps %}bg-warning/10{% endif %}">
             <td class="whitespace-nowrap">{{ a.start }}</td>
             <td>
-              {{ a.name }}
+              <a class="link link-hover font-medium" href="/garmin/activity/{{ a.id }}"
+                 title="Map, stats and charts">{{ a.name }}</a>
               <a class="link link-hover opacity-50 ml-2"
                  href="https://connect.garmin.com/modern/activity/{{ a.id }}"
                  target="_blank" title="Open on Garmin Connect">↗</a>

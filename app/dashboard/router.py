@@ -758,6 +758,143 @@ async def garmin_activity_merge(
     )
 
 
+# ---------- garmin activity page ------------------------------------------------
+
+def _fmt_stat(value: float | None, scale: float = 1.0, digits: int = 0) -> str:
+    return "—" if value is None else f"{value * scale:.{digits}f}"
+
+
+def _garmin_stat_tiles(stats: dict[str, Any]) -> list[dict[str, str]]:
+    """Headline tiles, in display order. Tiles with no data are dropped so an
+    indoor ride doesn't show a row of dashes."""
+    moving = stats.get("moving_s")
+    elapsed = stats.get("elapsed_s")
+    tiles = [
+        ("Distance", _fmt_stat(stats.get("distance_m"), 0.001, 2), "km", stats.get("distance_m")),
+        ("Moving time", _format_duration(int(moving)) if moving else "—", "", moving),
+        ("Elapsed", _format_duration(int(elapsed)) if elapsed else "—", "", elapsed),
+        ("Avg speed", _fmt_stat(stats.get("avg_speed_ms"), 3.6, 1), "km/h",
+         stats.get("avg_speed_ms")),
+        ("Max speed", _fmt_stat(stats.get("max_speed_ms"), 3.6, 1), "km/h",
+         stats.get("max_speed_ms")),
+        ("Elevation gain", _fmt_stat(stats.get("elevation_gain_m")), "m",
+         stats.get("elevation_gain_m")),
+        ("Avg HR", _fmt_stat(stats.get("avg_hr")), "bpm", stats.get("avg_hr")),
+        ("Max HR", _fmt_stat(stats.get("max_hr")), "bpm", stats.get("max_hr")),
+        ("Avg cadence", _fmt_stat(stats.get("avg_cadence")), "rpm", stats.get("avg_cadence")),
+        ("Avg temp", _fmt_stat(stats.get("avg_temp_c"), 1.0, 1), "°C", stats.get("avg_temp_c")),
+        ("Calories", _fmt_stat(stats.get("calories")), "kcal", stats.get("calories")),
+    ]
+    return [{"label": lb, "value": v, "unit": u} for lb, v, u, raw in tiles if raw]
+
+
+@router.get("/garmin/activity/{garmin_id}", response_class=HTMLResponse)
+async def garmin_activity_detail(request: Request, garmin_id: int) -> HTMLResponse:
+    """Read-only preview of one Garmin activity: map, stats and charts built
+    from its original FIT. Touches nothing on Garmin."""
+    from app.garmin.activity_view import build_activity_view
+    from app.garmin.fitparse import FitParseError, parse_fit_streams
+
+    ctx: dict[str, Any] = {
+        "garmin_id": garmin_id,
+        "error": None,
+        "name": f"Activity {garmin_id}",
+        "type": "",
+        "start": "",
+        "location": "",
+        "tiles": [],
+        "has_gps": False,
+        "series_json": "{}",
+        "badge": _badge_for(None),
+        "proc_notes": None,
+    }
+    proc = (await _processed_lookup(source="garmin")).get(garmin_id)
+    if proc:
+        ctx["badge"] = _badge_for(proc["result"])
+        ctx["proc_notes"] = proc.get("notes")
+    try:
+        async with GarminClient.open() as gc:
+            summary = await gc.get_activity(garmin_id)
+            fit_bytes = await gc.download_original_fit(garmin_id)
+        parsed = parse_fit_streams(fit_bytes)
+        view = build_activity_view(parsed, summary)
+
+        summary = summary or {}
+        dto = summary.get("summaryDTO") or {}
+        type_dto = summary.get("activityTypeDTO") or summary.get("activityType") or {}
+        ctx["name"] = summary.get("activityName") or ctx["name"]
+        ctx["type"] = (type_dto.get("typeKey") or parsed.sport or "").replace("_", " ")
+        start_local = dto.get("startTimeLocal") or summary.get("startTimeLocal")
+        ctx["start"] = (
+            str(start_local).replace("T", " ")[:16] if start_local
+            else parsed.start_time.strftime("%Y-%m-%d %H:%M UTC")
+        )
+        ctx["location"] = summary.get("locationName") or ""
+        ctx["tiles"] = _garmin_stat_tiles(view["stats"])
+        ctx["has_gps"] = view["has_gps"]
+        ctx["series_json"] = json.dumps(view["series"])
+    except GarminNotConfigured:
+        ctx["error"] = "Garmin not connected."
+    except FitParseError as e:
+        ctx["error"] = f"Couldn't read this activity's FIT file: {e}"
+    except Exception as e:  # noqa: BLE001 - unofficial API; surface in UI
+        log.warning("garmin.activity_view_failed", garmin_id=garmin_id, err=str(e))
+        ctx["error"] = f"{type(e).__name__}: {e}"
+    return templates.TemplateResponse(request, "garmin_activity.html", ctx)
+
+
+@router.get("/garmin/activity/{garmin_id}/original.fit")
+async def garmin_activity_original(garmin_id: int) -> Response:
+    try:
+        async with GarminClient.open() as gc:
+            fit_bytes = await gc.download_original_fit(garmin_id)
+    except GarminNotConfigured:
+        raise HTTPException(412, "Garmin not connected")
+    return Response(
+        content=fit_bytes,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="garmin-{garmin_id}.fit"'},
+    )
+
+
+@router.get("/garmin/activity/{garmin_id}/_google_matches", response_class=HTMLResponse)
+async def garmin_activity_google_matches(request: Request, garmin_id: int) -> HTMLResponse:
+    """HTMX fragment: Google Health exercises near this Garmin activity's start."""
+    from app.garmin.client import parse_start_gmt
+
+    matches: list[dict[str, Any]] = []
+    error: str | None = None
+    try:
+        async with GarminClient.open() as gc:
+            summary = await gc.get_activity(garmin_id) or {}
+            start_dt = (
+                parse_start_gmt(summary.get("summaryDTO") or {}) or parse_start_gmt(summary)
+            )
+            if start_dt is None:
+                # Summary shape varies across library versions; the list
+                # endpoint always carries startTimeGMT.
+                for a in await gc.list_recent_activities(limit=50):
+                    if int(a.get("activityId") or 0) == garmin_id:
+                        start_dt = parse_start_gmt(a)
+                        break
+        if start_dt is None:
+            error = "Couldn't determine this activity's start time."
+        else:
+            async with GoogleHealthClient.open() as gh:
+                matches = await gh.find_near(start_dt, window_minutes=120)
+    except GarminNotConfigured:
+        error = "Garmin not connected."
+    except GoogleNotConfigured:
+        error = "Google Health not connected. Connect from Settings."
+    except Exception as e:  # noqa: BLE001 - surface in UI
+        error = f"{type(e).__name__}: {e}"
+    return templates.TemplateResponse(
+        request,
+        "partials/garmin_google_matches.html",
+        {"garmin_id": garmin_id, "matches": matches, "error": error},
+    )
+
+
 # ---------- garmin preview ----------------------------------------------------
 
 async def _garmin_fit_and_meta(garmin_id: int) -> tuple[Any, str, Any]:

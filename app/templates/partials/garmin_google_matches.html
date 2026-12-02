@@ -1,0 +1,20 @@
+{% if error %}
+  <div class="alert alert-error text-sm"><span>{{ error }}</span></div>
+{% elif not matches %}
+  <p class="text-sm opacity-70">No Google Health exercise within ±2h of the start — nothing to merge.</p>
+{% else %}
+  <ul class="flex flex-col gap-2">
+    {% for m in matches %}
+      {% set ex = (m.value.exercise if m.value and m.value.exercise else m.exercise) or {} %}
+      {% set interval = ex.interval or {} %}
+      {% set dpid = (m.name or '').rsplit('/', 1)[-1] %}
+    <li class="flex items-center justify-between gap-2 text-sm">
+      <span>
+        <span class="font-medium">{{ activity_type_label(m) or 'Exercise' }}</span>
+        <span class="opacity-60 tabular-nums ml-1">{{ (interval.startTime or '')[11:16] }} UTC</span>
+      </span>
+      <a class="btn btn-primary btn-xs" href="/garmin/preview/{{ garmin_id }}/{{ dpid }}">Preview merge</a>
+    </li>
+    {% endfor %}
+  </ul>
+{% endif %}

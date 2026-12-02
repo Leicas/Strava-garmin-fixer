@@ -1,0 +1,258 @@
+{% extends "base.html" %}
+{% block title %}{{ name }} — StravaFit{% endblock %}
+
+{% block content %}
+<div class="flex flex-wrap items-center gap-3 mb-1">
+  <a href="/garmin" class="btn btn-ghost btn-sm">← Garmin</a>
+  <h1 class="text-2xl font-semibold">{{ name }}</h1>
+  {% if type %}<span class="badge badge-ghost capitalize">{{ type }}</span>{% endif %}
+  <span class="badge {{ badge.css }}">{{ badge.label }}</span>
+</div>
+<p class="text-sm opacity-70 mb-4 ml-1">
+  {{ start }}{% if location %} · {{ location }}{% endif %}
+  · <a class="link link-hover" href="https://connect.garmin.com/modern/activity/{{ garmin_id }}"
+       target="_blank" rel="noopener">Garmin Connect ↗</a>
+</p>
+
+{% if error %}
+  <div class="alert alert-error mb-4"><span>{{ error }}</span></div>
+{% else %}
+
+{% if tiles %}
+<div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
+  {% for t in tiles %}
+  <div class="bg-base-100 rounded-lg shadow px-4 py-3">
+    <div class="text-xs uppercase tracking-wide opacity-60">{{ t.label }}</div>
+    <div class="text-2xl font-semibold tabular-nums leading-tight mt-1">
+      {{ t.value }}{% if t.unit %}<span class="text-sm font-normal opacity-60 ml-1">{{ t.unit }}</span>{% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="grid lg:grid-cols-3 gap-4">
+  <div class="card bg-base-100 shadow lg:col-span-2">
+    <div class="card-body p-4">
+      {% if has_gps %}
+        <div id="map" style="height: 480px; border-radius: 0.5rem; z-index: 0;"></div>
+        <div class="flex items-center gap-2 text-xs opacity-70 mt-2">
+          <span>Speed</span>
+          <span id="legend-min" class="tabular-nums"></span>
+          <span class="inline-block h-2 w-40 rounded"
+                style="background: linear-gradient(90deg,#3b82f6,#22c55e,#eab308,#ef4444)"></span>
+          <span id="legend-max" class="tabular-nums"></span>
+          <span class="ml-auto">Hover a chart to follow along the track</span>
+        </div>
+      {% else %}
+        <div class="alert"><span>No GPS track in this activity (indoor ride, or the Edge had no fix).</span></div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card bg-base-100 shadow">
+    <div class="card-body p-4">
+      <h2 class="card-title text-base">Merge with Google Health</h2>
+      <div hx-get="/garmin/activity/{{ garmin_id }}/_google_matches" hx-trigger="load" hx-swap="innerHTML">
+        <span class="loading loading-dots loading-sm"></span>
+      </div>
+      {% if proc_notes %}
+        <p class="text-xs opacity-60 mt-2 break-all">{{ proc_notes }}</p>
+      {% endif %}
+
+      <div class="divider my-2"></div>
+      <div class="join w-full">
+        <form class="join-item flex-1" hx-post="/garmin/activity/{{ garmin_id }}/merge"
+              hx-target="#activity-job" hx-swap="innerHTML">
+          <input type="hidden" name="mode" value="dry_run">
+          <button class="btn btn-ghost btn-sm w-full" type="submit"
+                  title="Merge only — no delete/upload">Dry run</button>
+        </form>
+        <form class="join-item flex-1" hx-post="/garmin/activity/{{ garmin_id }}/merge"
+              hx-target="#activity-job" hx-swap="innerHTML">
+          <input type="hidden" name="mode" value="semi_auto">
+          <button class="btn btn-outline btn-sm w-full" type="submit"
+                  title="Merge, then pause for you to delete the original on Garmin">Semi</button>
+        </form>
+        <form class="join-item flex-1" hx-post="/garmin/activity/{{ garmin_id }}/merge"
+              hx-target="#activity-job" hx-swap="innerHTML"
+              hx-confirm="Upload the merged activity to Garmin, confirm it imported, then delete this original?">
+          <input type="hidden" name="mode" value="auto">
+          <button class="btn btn-primary btn-sm w-full" type="submit">Auto</button>
+        </form>
+      </div>
+      <table class="table table-sm mt-2"><tbody id="activity-job"></tbody></table>
+
+      <a class="btn btn-ghost btn-sm mt-auto" href="/garmin/activity/{{ garmin_id }}/original.fit" download>
+        Download original FIT
+      </a>
+    </div>
+  </div>
+</div>
+
+<div class="card bg-base-100 shadow mt-4">
+  <div class="card-body p-4">
+    <div class="flex items-center justify-between">
+      <h2 class="card-title text-base">Charts</h2>
+      <span id="readout" class="text-xs opacity-70 tabular-nums"></span>
+    </div>
+    <div id="charts" class="flex flex-col gap-1"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const S = {{ series_json|safe }};
+  const n = (S.t || []).length;
+  if (!n) return;
+
+  const hasData = (arr) => Array.isArray(arr) && arr.some((v) => v != null);
+  const fmtTime = (sec) => {
+    const s = Math.max(0, Math.round(sec));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    return h ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+             : `${m}:${String(r).padStart(2, '0')}`;
+  };
+
+  // ---- map ------------------------------------------------------------------
+  let cursorMarker = null;
+  const mapEl = document.getElementById('map');
+  if (mapEl) {
+    // Wheel zoom only after a click: otherwise scrolling the page past the map
+    // hijacks the wheel and zooms out to the whole province.
+    const map = L.map(mapEl, { preferCanvas: true, scrollWheelZoom: false });
+    map.on('click', () => map.scrollWheelZoom.enable());
+    mapEl.addEventListener('mouseleave', () => map.scrollWheelZoom.disable());
+    const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap', maxZoom: 19,
+    });
+    const dark = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      attribution: '&copy; OpenStreetMap &copy; CARTO', maxZoom: 20,
+    });
+    const sat = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      { attribution: 'Tiles &copy; Esri', maxZoom: 19 });
+    osm.addTo(map);
+    L.control.layers({ 'Streets': osm, 'Dark': dark, 'Satellite': sat }, null,
+                     { position: 'topright' }).addTo(map);
+
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      if (S.lat[i] != null && S.lon[i] != null) pts.push({ i, ll: [S.lat[i], S.lon[i]] });
+    }
+
+    // Colour scale on the 5th–95th percentile so one sprint or one red light
+    // doesn't flatten the rest of the ride into a single colour.
+    const speeds = pts.map((p) => S.speed_kmh[p.i]).filter((v) => v != null).sort((a, b) => a - b);
+    const lo = speeds.length ? speeds[Math.floor(speeds.length * 0.05)] : 0;
+    const hi = speeds.length ? speeds[Math.floor(speeds.length * 0.95)] : 1;
+    const stops = [[59, 130, 246], [34, 197, 94], [234, 179, 8], [239, 68, 68]];
+    const colour = (v) => {
+      if (v == null || hi <= lo) return '#f97316';
+      const x = Math.min(1, Math.max(0, (v - lo) / (hi - lo))) * (stops.length - 1);
+      const k = Math.min(stops.length - 2, Math.floor(x)), f = x - k;
+      const c = stops[k].map((a, j) => Math.round(a + (stops[k + 1][j] - a) * f));
+      return `rgb(${c[0]},${c[1]},${c[2]})`;
+    };
+
+    // Dark casing under the coloured line keeps it readable on any basemap.
+    L.polyline(pts.map((p) => p.ll), { color: '#111827', weight: 7, opacity: 0.55 }).addTo(map);
+    for (let k = 1; k < pts.length; k++) {
+      L.polyline([pts[k - 1].ll, pts[k].ll],
+                 { color: colour(S.speed_kmh[pts[k].i]), weight: 4, opacity: 1 }).addTo(map);
+    }
+    if (pts.length) {
+      const dot = (ll, fill, label) => L.circleMarker(ll, {
+        radius: 7, color: '#ffffff', weight: 2, fillColor: fill, fillOpacity: 1,
+      }).addTo(map).bindTooltip(label);
+      dot(pts[0].ll, '#22c55e', 'Start');
+      dot(pts[pts.length - 1].ll, '#ef4444', 'Finish');
+      map.fitBounds(L.latLngBounds(pts.map((p) => p.ll)), { padding: [24, 24] });
+      cursorMarker = L.circleMarker(pts[0].ll, {
+        radius: 6, color: '#111827', weight: 2, fillColor: '#ffffff', fillOpacity: 1, opacity: 0,
+      }).addTo(map);
+      cursorMarker.setStyle({ fillOpacity: 0 });
+    }
+    if (speeds.length) {
+      document.getElementById('legend-min').textContent = lo.toFixed(0);
+      document.getElementById('legend-max').textContent = hi.toFixed(0) + ' km/h';
+    }
+  }
+
+  // ---- charts ---------------------------------------------------------------
+  const readout = document.getElementById('readout');
+  const showAt = (idx) => {
+    if (idx == null || idx < 0 || idx >= n) {
+      if (cursorMarker) cursorMarker.setStyle({ opacity: 0, fillOpacity: 0 });
+      readout.textContent = '';
+      return;
+    }
+    if (cursorMarker && S.lat[idx] != null) {
+      cursorMarker.setLatLng([S.lat[idx], S.lon[idx]]);
+      cursorMarker.setStyle({ opacity: 1, fillOpacity: 1 });
+    }
+    const bits = [fmtTime(S.t[idx])];
+    if (S.dist_km[idx] != null) bits.push(S.dist_km[idx].toFixed(2) + ' km');
+    readout.textContent = bits.join(' · ');
+  };
+
+  const defs = [
+    { key: 'alt',       title: 'Elevation', unit: 'm',    color: '#a3a3a3', fill: 'rgba(163,163,163,0.18)' },
+    { key: 'speed_kmh', title: 'Speed',     unit: 'km/h', color: '#22c55e' },
+    { key: 'hr',        title: 'Heart rate', unit: 'bpm', color: '#ef4444' },
+    { key: 'cadence',   title: 'Cadence',   unit: 'rpm',  color: '#a855f7' },
+    { key: 'temp',      title: 'Temperature', unit: '°C', color: '#f97316' },
+  ].filter((d) => hasData(S[d.key]));
+
+  const host = document.getElementById('charts');
+  if (!defs.length) {
+    host.innerHTML = '<p class="text-sm opacity-70">No sensor streams in this activity.</p>';
+    return;
+  }
+
+  const sync = uPlot.sync('activity');
+  const plots = [];
+  defs.forEach((d, k) => {
+    const el = document.createElement('div');
+    host.appendChild(el);
+    const last = k === defs.length - 1;
+    const u = new uPlot({
+      width: host.clientWidth || 800,
+      height: last ? 150 : 125,
+      cursor: { sync: { key: sync.key }, drag: { x: true, y: false }, points: { size: 7 } },
+      legend: { live: true },
+      scales: { x: { time: false } },
+      series: [
+        { label: 'Time', value: (u, v) => (v == null ? '—' : fmtTime(v)) },
+        {
+          label: `${d.title} (${d.unit})`, stroke: d.color, width: 1.5, fill: d.fill,
+          spanGaps: true, value: (u, v) => (v == null ? '—' : v.toFixed(d.key === 'hr' || d.key === 'cadence' ? 0 : 1)),
+        },
+      ],
+      axes: [
+        {
+          show: last, stroke: '#9ca3af', grid: { stroke: 'rgba(255,255,255,0.06)' },
+          ticks: { stroke: 'rgba(255,255,255,0.12)' },
+          values: (u, vals) => vals.map(fmtTime),
+        },
+        {
+          stroke: '#9ca3af', size: 46, grid: { stroke: 'rgba(255,255,255,0.06)' },
+          ticks: { stroke: 'rgba(255,255,255,0.12)' },
+        },
+      ],
+      hooks: { setCursor: [(u) => showAt(u.cursor.idx)] },
+    }, [S.t, S[d.key]], el);
+    plots.push(u);
+  });
+
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      plots.forEach((u) => u.setSize({ width: host.clientWidth, height: u.height }));
+    }, 120);
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}
