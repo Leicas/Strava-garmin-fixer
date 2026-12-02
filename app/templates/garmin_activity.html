@@ -199,6 +199,7 @@
   const defs = [
     { key: 'alt',       title: 'Elevation', unit: 'm',    color: '#a3a3a3', fill: 'rgba(163,163,163,0.18)' },
     { key: 'speed_kmh', title: 'Speed',     unit: 'km/h', color: '#22c55e' },
+    { key: 'power',     title: 'Power',     unit: 'W',    color: '#eab308' },
     { key: 'hr',        title: 'Heart rate', unit: 'bpm', color: '#ef4444' },
     { key: 'cadence',   title: 'Cadence',   unit: 'rpm',  color: '#a855f7' },
     { key: 'temp',      title: 'Temperature', unit: '°C', color: '#f97316' },
@@ -226,7 +227,7 @@
         { label: 'Time', value: (u, v) => (v == null ? '—' : fmtTime(v)) },
         {
           label: `${d.title} (${d.unit})`, stroke: d.color, width: 1.5, fill: d.fill,
-          spanGaps: true, value: (u, v) => (v == null ? '—' : v.toFixed(d.key === 'hr' || d.key === 'cadence' ? 0 : 1)),
+          spanGaps: true, value: (u, v) => (v == null ? '—' : v.toFixed(['hr', 'cadence', 'power'].includes(d.key) ? 0 : 1)),
         },
       ],
       axes: [

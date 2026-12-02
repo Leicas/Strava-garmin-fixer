@@ -109,3 +109,25 @@ def test_defaults_are_byte_identical_to_before():
                               local_utc_offset_s=None, workout_name=None)
     plain = parse_fit_streams(_merge())
     assert (plain.sport_id, plain.sub_sport_id) == (_CYCLING, 0)
+
+
+def test_power_survives_merge_including_zeros():
+    streams = {**_STREAMS, "watts": {"data": [0, 250, 310]}}
+    fit = merge_streams_to_fit(
+        strava_streams=streams, strava_start_time=_START, source_tcx=_TCX, activity_name="x",
+    ).fit_bytes
+    parsed = parse_fit_streams(fit)
+    assert parsed.streams["watts"]["data"] == [0.0, 250.0, 310.0]
+    assert parsed.streams["heartrate"]["data"] == [120.0, 125.0, 130.0]
+
+    from app.garmin.activity_view import build_activity_view
+
+    view = build_activity_view(parsed)
+    assert view["stats"]["avg_power_w"] == 560 / 3
+    assert view["stats"]["max_power_w"] == 310.0
+    assert view["series"]["power"] == [0.0, 250.0, 310.0]
+
+
+def test_no_power_stream_writes_no_power():
+    parsed = parse_fit_streams(_merge())
+    assert parsed.streams["watts"]["data"] == [None, None, None]

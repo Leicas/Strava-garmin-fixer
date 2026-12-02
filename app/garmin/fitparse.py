@@ -97,6 +97,7 @@ def parse_fit_streams(fit_bytes: bytes) -> ParsedFit:
     temp: list[float | None] = []
     altitude: list[float | None] = []
     heartrate: list[float | None] = []
+    watts: list[float | None] = []
 
     for r in records:
         times.append(round((int(r.timestamp) - start_ms) / 1000.0, 3))
@@ -110,6 +111,7 @@ def parse_fit_streams(fit_bytes: bytes) -> ParsedFit:
         alt = r.altitude if r.altitude is not None else getattr(r, "enhanced_altitude", None)
         altitude.append(float(alt) if alt is not None else None)
         heartrate.append(float(r.heart_rate) if r.heart_rate is not None else None)
+        watts.append(float(r.power) if r.power is not None else None)
 
     def _wrap(data: list) -> dict[str, Any]:
         return {"data": data}
@@ -123,6 +125,8 @@ def parse_fit_streams(fit_bytes: bytes) -> ParsedFit:
         "temp": _wrap(temp),
         "altitude": _wrap(altitude),
         "heartrate": _wrap(heartrate),
+        # Same key as Strava's power stream.
+        "watts": _wrap(watts),
     }
     return ParsedFit(
         streams=streams,

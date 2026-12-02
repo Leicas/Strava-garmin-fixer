@@ -332,6 +332,7 @@ def merge_streams_to_fit(
     cadences = _extract_stream(strava_streams, "cadence") or []
     temps = _extract_stream(strava_streams, "temp") or []
     altitudes = _extract_stream(strava_streams, "altitude") or []
+    watts = _extract_stream(strava_streams, "watts") or []
     # heartrate from Strava is intentionally ignored: we trust the source TCX's HR.
     # If the source has no HR we may fall back later (not in this version).
 
@@ -416,6 +417,7 @@ def merge_streams_to_fit(
     prev_lat: float | None = None
     prev_lon: float | None = None
     merged_distance_m = 0.0
+    power_samples: list[int] = []
 
     n = len(times)
     for i in range(n):
@@ -470,6 +472,16 @@ def merge_streams_to_fit(
                 rec.altitude = float(altitudes[i])
             except (TypeError, ValueError):
                 pass
+
+        if i < len(watts) and watts[i] is not None:
+            try:
+                power = int(round(float(watts[i])))
+            except (TypeError, ValueError):
+                power = None
+            # 0 W is real data (coasting) and must survive; negatives are not.
+            if power is not None and power >= 0:
+                rec.power = power
+                power_samples.append(power)
 
         records.append(rec)
 
@@ -565,6 +577,9 @@ def merge_streams_to_fit(
     lap.total_elapsed_time = elapsed_s
     lap.total_timer_time = elapsed_s
     lap.total_distance = merged_distance_m
+    if power_samples:
+        lap.avg_power = int(round(sum(power_samples) / len(power_samples)))
+        lap.max_power = max(power_samples)
     lap.sport = fit_sport
     lap.sub_sport = fit_sub_sport
     lap.event = Event.LAP
@@ -579,6 +594,9 @@ def merge_streams_to_fit(
     session.total_elapsed_time = elapsed_s
     session.total_timer_time = elapsed_s
     session.total_distance = merged_distance_m
+    if power_samples:
+        session.avg_power = int(round(sum(power_samples) / len(power_samples)))
+        session.max_power = max(power_samples)
     session.sport = fit_sport
     session.sub_sport = fit_sub_sport
     session.num_laps = 1

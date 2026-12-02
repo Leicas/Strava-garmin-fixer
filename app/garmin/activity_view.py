@@ -109,7 +109,7 @@ def build_activity_view(
 
     Stats prefer Garmin Connect's own summary numbers (they match what the
     user sees on Connect) and fall back to values computed from the streams.
-    Units: metres, seconds, m/s, bpm, rpm, °C.
+    Units: metres, seconds, m/s, bpm, rpm, watts, °C.
     """
     s = parsed.streams
     times: list[float] = [float(t) for t in (s.get("time") or {}).get("data") or []]
@@ -123,6 +123,7 @@ def build_activity_view(
     altitude = col("altitude")
     speed = col("velocity_smooth")
     heartrate = col("heartrate")
+    watts = col("watts")
     cadence = col("cadence")
     temp = col("temp")
     distance = _cumulative_distance(col("distance"), latlng)
@@ -133,6 +134,8 @@ def build_activity_view(
     hr_vals = [v for v in _present(heartrate) if v > 0]
     cad_vals = [v for v in _present(cadence) if v > 0]
     temp_vals = _present(temp)
+    # Zeros count: average power includes coasting, unlike cadence.
+    power_vals = _present(watts)
 
     elapsed = _pick(dto, "elapsedDuration", "duration") or (times[-1] if times else None)
     moving = _pick(dto, "movingDuration") or _moving_time(times, speed)
@@ -154,6 +157,9 @@ def build_activity_view(
             dto, "averageBikeCadence", "averageBikingCadenceInRevPerMinute",
             "averageRunCadence",
         ) or _mean(cad_vals),
+        "avg_power_w": _pick(dto, "averagePower") or _mean(power_vals),
+        "max_power_w": _pick(dto, "maxPower") or (max(power_vals) if power_vals else None),
+        "norm_power_w": _pick(dto, "normalizedPower"),
         "avg_temp_c": _pick(dto, "averageTemperature") or _mean(temp_vals),
         "calories": _pick(dto, "calories"),
         "records": n,
@@ -178,6 +184,7 @@ def build_activity_view(
         "alt": take(altitude),
         "speed_kmh": take(speed, 3.6),
         "hr": take(heartrate, 1.0, 0),
+        "power": take(watts, 1.0, 0),
         "cadence": take(cadence, 1.0, 0),
         "temp": take(temp),
     }
